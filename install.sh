@@ -16,6 +16,22 @@ KCTL_ENV_SKIP_VERIFY="${KCTL_ENV_SKIP_VERIFY:-}"
 KCTL_ENV_AUTO_PATH="${KCTL_ENV_AUTO_PATH:-}"
 KCTL_ENV_RC_FILE="${KCTL_ENV_RC_FILE:-}"
 
+# Sanity-check the install root before anything is written to it or to an rc
+# file. Reject non-absolute paths, '/', and control characters (the value is
+# later embedded in a shell rc).
+if [[ "$KCTL_ENV_ROOT" != /* ]]; then
+  echo "Error: KCTL_ENV_ROOT must be an absolute path (got '$KCTL_ENV_ROOT')." >&2
+  exit 1
+fi
+if [[ "$KCTL_ENV_ROOT" == "/" ]]; then
+  echo "Error: refusing to install into /." >&2
+  exit 1
+fi
+if [[ "$KCTL_ENV_ROOT" == *$'\n'* || "$KCTL_ENV_ROOT" == *$'\r'* ]]; then
+  echo "Error: KCTL_ENV_ROOT must not contain newlines." >&2
+  exit 1
+fi
+
 usage() {
   cat <<EOF
 kctl-env installer
@@ -157,8 +173,18 @@ ensure_path_in_rc() {
   local bin_path="$2"
   local marker_begin="# >>> kctl-env >>>"
   local marker_end="# <<< kctl-env <<<"
-  local stamp
+  local stamp quoted_bin export_line
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+
+  if [[ "$bin_path" == *$'\n'* || "$bin_path" == *$'\r'* ]]; then
+    echo "Error: refusing to write a PATH entry containing newlines." >&2
+    return 1
+  fi
+
+  # Shell-quote the path. A raw value would allow command substitution (or a
+  # broken PATH) if KCTL_ENV_ROOT contained $, backticks, quotes, or spaces.
+  quoted_bin="$(printf '%q' "$bin_path")"
+  export_line="export PATH=${quoted_bin}:\$PATH"
 
   mkdir -p "$(dirname "$rc_file")"
   touch "$rc_file"
@@ -172,7 +198,7 @@ ensure_path_in_rc() {
   if grep -Fq "$marker_begin" "$rc_file" 2>/dev/null; then
     # Marker block exists: ensure PATH line inside the block uses the current bin_path.
     tmp_rc="${rc_file}.kctl-env-tmp.$$"
-    awk -v mb="$marker_begin" -v me="$marker_end" -v bp="$bin_path" '
+    EXPORT_LINE="$export_line" awk -v mb="$marker_begin" -v me="$marker_end" '
       BEGIN { inblock = 0 }
       {
         if ($0 == mb) {
@@ -186,7 +212,7 @@ ensure_path_in_rc() {
           next
         }
         if (inblock && $0 ~ /^[[:space:]]*export[[:space:]]+PATH=/) {
-          print "export PATH=\"" bp ":\$PATH\""
+          print ENVIRON["EXPORT_LINE"]
           next
         }
         print
@@ -203,7 +229,7 @@ ensure_path_in_rc() {
     echo
     echo "$marker_begin"
     echo "# Added by kctl-env installer${stamp:+ on $stamp}"
-    echo "export PATH=\"$bin_path:\$PATH\""
+    echo "$export_line"
     echo "$marker_end"
   } >> "$rc_file"
 }

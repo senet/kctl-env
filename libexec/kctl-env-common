@@ -146,21 +146,29 @@ get_cached_version_for_context() {
 # --- Update cache: context -> version (safe: awk string match, prune stale) ---
 update_cluster_map_cache() {
   local context="$1" version="$2"
-  local now
+  local now tmp_file source
   now=$(date +%s)
   mkdir -p "$(dirname "$KCTL_CLUSTER_MAP")"
   local prune_threshold=$(( KCTL_CLUSTER_TTL * 10 ))
+  # Write to a unique temp file so concurrent shims cannot clobber each
+  # other's partial output, then rename atomically.
+  tmp_file="$(mktemp "${KCTL_CLUSTER_MAP}.tmp.XXXXXX")" || return 1
+  source="$KCTL_CLUSTER_MAP"
+  [[ -f "$source" ]] || source=/dev/null
   # Use awk with string comparison (not regex) to avoid injection, and prune stale entries
-  awk -v ctx="$context" -v now="$now" -v threshold="$prune_threshold" '
+  if ! awk -v ctx="$context" -v now="$now" -v threshold="$prune_threshold" '
     {
       if ($1 == ctx) next
       ts = $3 + 0
       if ((now - ts) > threshold) next
       print
     }
-  ' "$KCTL_CLUSTER_MAP" 2>/dev/null > "$KCTL_CLUSTER_MAP.tmp" || true
-  echo "$context $version $now" >> "$KCTL_CLUSTER_MAP.tmp"
-  mv "$KCTL_CLUSTER_MAP.tmp" "$KCTL_CLUSTER_MAP"
+  ' "$source" 2>/dev/null > "$tmp_file"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
+  echo "$context $version $now" >> "$tmp_file"
+  mv -f "$tmp_file" "$KCTL_CLUSTER_MAP"
   kctl_debug "cache updated: $context → $version"
 }
 

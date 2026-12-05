@@ -305,7 +305,12 @@ else
   echo "Note: Checksum verification skipped for branch '$ref' (not available for auto-generated archives)"
 fi
 
-# Extract
+# Extract. Reject absolute paths and parent-directory members first: tar
+# implementations differ in how (or whether) they sanitise member names.
+if tar -tzf "$archive" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "Error: archive contains unsafe member paths; refusing to extract." >&2
+  exit 1
+fi
 mkdir -p "$tmpdir/src"
 tar -xzf "$archive" -C "$tmpdir/src"
 

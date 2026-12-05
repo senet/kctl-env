@@ -207,5 +207,11 @@ actual="$(bash -c 'source "$0/libexec/kctl-env-common"; compute_sha256 "$1"' "$r
 assert_eq "$expected" "$actual" "compute_sha256 matches sha256sum"
 
 # ---------------------------------------------------------------------------
+# Coverage-oriented cases (install/list/list-remote/common/extras)
+# ---------------------------------------------------------------------------
+# shellcheck source=coverage-tests.sh
+source "$repo_root/tests/coverage-tests.sh"
+
+# ---------------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

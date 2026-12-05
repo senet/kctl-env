@@ -136,10 +136,33 @@ find_resolver_kubectl() {
 
 # --- Query server version ---
 query_server_version() {
-  local resolver
+  local resolver json server_json version=""
   resolver="$(find_resolver_kubectl)" || return 1
   kctl_debug "querying server version via $resolver"
-  "$resolver" version --client=false --short 2>/dev/null | grep 'Server Version:' | awk '{print $3}'
+
+  # Modern kubectl: '--short' was removed, and JSON output is stable.
+  if json="$("$resolver" version -o json 2>/dev/null)"; then
+    server_json="$(printf '%s' "$json" | tr -d '\n' | grep -o '"serverVersion"[^}]*' | head -n1)"
+    if [[ -n "$server_json" ]]; then
+      version="$(printf '%s' "$server_json" |
+        grep -o '"gitVersion"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        head -n1 |
+        sed -E 's/.*"([^"]*)"$/\1/')"
+    fi
+  fi
+
+  # Fallback for older kubectl or non-JSON output.
+  if [[ -z "$version" ]]; then
+    version="$("$resolver" version 2>/dev/null | awk '/Server Version:/ {print $3; exit}')"
+  fi
+
+  version="$(printf '%s' "$version" | tr -d '\r\n')"
+  if is_valid_version "$version"; then
+    printf '%s\n' "$version"
+    return 0
+  fi
+  kctl_debug "could not determine a valid server version"
+  return 1
 }
 
 # --- Portable version sort (descending) ---

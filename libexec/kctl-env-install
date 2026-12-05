@@ -12,18 +12,41 @@ if [[ -z "$version_arg" ]]; then
   exit 1
 fi
 
+# Validate and normalise the requested version before it reaches a URL or a
+# filesystem path. Only keywords and vX.Y.Z-style strings are accepted.
+case "$version_arg" in
+  latest|stable)
+    ;;
+  *)
+    if [[ "$version_arg" == v* ]]; then
+      candidate="$version_arg"
+    else
+      candidate="v$version_arg"
+    fi
+    if ! is_valid_version "$candidate"; then
+      kctl_error "invalid version '$version_arg'. Expected: latest, stable, or vX.Y.Z"
+      exit 1
+    fi
+    version_arg="$candidate"
+    ;;
+esac
+
 # Resolve version string
 resolve_version() {
-  local v="$1"
+  local v="$1" resolved
   if [[ "$v" == "latest" || "$v" == "stable" ]]; then
-    curl -fsSL https://dl.k8s.io/release/stable.txt
+    if ! resolved="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"; then
+      kctl_error "failed to resolve $v from dl.k8s.io"
+      exit 1
+    fi
+    printf '%s\n' "$resolved"
     return 0
   fi
   # ensure leading v
   if [[ "$v" =~ ^v ]]; then
-    echo "$v"
+    printf '%s\n' "$v"
   else
-    echo "v$v"
+    printf 'v%s\n' "$v"
   fi
 }
 
@@ -48,6 +71,13 @@ else
 fi
 
 version="$(resolve_version "$version_arg")"
+# Defend against a malformed/compromised stable.txt resolving to something
+# that is not a concrete release (e.g. path traversal or a keyword).
+version="$(printf '%s' "$version" | tr -d '\r\n')"
+if [[ ! "$version" =~ ^v[0-9] ]] || ! is_valid_version "$version"; then
+  kctl_error "resolved invalid version '$version' for '$version_arg'"
+  exit 1
+fi
 install_dir="$KCTL_VERSIONS/$version"
 
 # Keep both keyword symlinks pointing at the concrete version. Stable and
@@ -74,8 +104,9 @@ url_base="https://dl.k8s.io/release/$version/bin/$os/$arch"
 kubectl_url="$url_base/kubectl"
 kubectl_sha_url="$url_base/kubectl.sha256"
 
-# Prepare dirs
-mkdir -p "$KCTL_VERSIONS/$version" "$KCTL_CACHE"
+# Prepare library dirs. The version directory itself is created only after
+# the download has been verified, so failures leave no empty directories.
+mkdir -p "$KCTL_VERSIONS" "$KCTL_CACHE"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 

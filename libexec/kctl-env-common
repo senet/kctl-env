@@ -17,6 +17,14 @@ kctl_warn()  { echo "kctl-env: warning: $*" >&2; }
 kctl_error() { echo "kctl-env: $*" >&2; }
 kctl_debug() { [[ -n "${KCTL_ENV_DEBUG:-}" ]] && echo "kctl-env: [debug] $*" >&2 || true; }
 
+# KCTL_CLUSTER_TTL is used in shell arithmetic. Bash arithmetic recursively
+# evaluates variable values (and array subscripts), so never pass untrusted
+# text to it.
+if [[ ! "$KCTL_CLUSTER_TTL" =~ ^[0-9]+$ ]]; then
+  kctl_warn "invalid KCTL_CLUSTER_TTL '$KCTL_CLUSTER_TTL'; using 300"
+  KCTL_CLUSTER_TTL=300
+fi
+
 # --- SHA256 (portable: Linux, macOS, OpenSSL) ---
 # Prints the lowercase hex digest for a file. Returns 1 if no tool is available.
 compute_sha256() {
@@ -117,7 +125,13 @@ get_cached_version_for_context() {
   [[ -f "$KCTL_CLUSTER_MAP" ]] || return 1
   while read -r c v t; do
     [[ "$c" != "$context" ]] && continue
-    local ts=${t:-0}
+    local ts="${t:-0}"
+    if [[ ! "$ts" =~ ^[0-9]+$ ]]; then
+      # Corrupt/poisoned cache line: ignore it rather than feeding it to
+      # shell arithmetic.
+      kctl_debug "ignoring malformed cache timestamp for context '$context'"
+      continue
+    fi
     if [[ $((now - ts)) -lt $KCTL_CLUSTER_TTL ]]; then
       kctl_debug "cache hit for context '$context': $v (age=$((now - ts))s)"
       echo "$v"

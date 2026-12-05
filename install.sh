@@ -15,6 +15,7 @@ KCTL_ENV_REF="${KCTL_ENV_REF:-}"
 KCTL_ENV_SKIP_VERIFY="${KCTL_ENV_SKIP_VERIFY:-}"
 KCTL_ENV_AUTO_PATH="${KCTL_ENV_AUTO_PATH:-}"
 KCTL_ENV_RC_FILE="${KCTL_ENV_RC_FILE:-}"
+KCTL_ENV_LOCAL_SRC="${KCTL_ENV_LOCAL_SRC:-}"
 
 # Sanity-check the install root before anything is written to it or to an rc
 # file. Reject non-absolute paths, '/', and control characters (the value is
@@ -45,6 +46,9 @@ Arguments:
 Environment:
   KCTL_ENV_ROOT  Install root (default: ~/.kctl-env)
   KCTL_ENV_REF   Alternative to passing ref as argument (required if ref not provided)
+  KCTL_ENV_LOCAL_SRC
+                Install from a local source directory instead of GitHub
+                (development/testing only; no checksum verification)
   KCTL_ENV_AUTO_PATH
                 Auto-configure PATH in your shell rc.
                 - unset: prompt on WSL (if /dev/tty is available), otherwise disabled
@@ -68,7 +72,7 @@ if [[ "${ref_from_input:-}" == "-h" || "${ref_from_input:-}" == "--help" ]]; the
 fi
 
 ref="${ref_from_input:-$KCTL_ENV_REF}"
-if [[ -z "$ref" ]]; then
+if [[ -z "$ref" && -z "$KCTL_ENV_LOCAL_SRC" ]]; then
   echo "Error: No ref specified. For supply-chain security, you must explicitly specify a version tag or branch." >&2
   echo "Usage: $0 <ref>  (e.g., v0.1.1 or main)" >&2
   echo "See: curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh | bash -s -- <ref>" >&2
@@ -76,10 +80,12 @@ if [[ -z "$ref" ]]; then
 fi
 
 archive_url=""
-case "$ref" in
-  v*) archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${ref}.tar.gz" ;;
-  *)  archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${ref}.tar.gz" ;;
-esac
+if [[ -z "$KCTL_ENV_LOCAL_SRC" ]]; then
+  case "$ref" in
+    v*) archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${ref}.tar.gz" ;;
+    *)  archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${ref}.tar.gz" ;;
+  esac
+fi
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "Missing required command: $1" >&2; exit 1; }
@@ -239,6 +245,15 @@ trap 'rm -rf "$tmpdir"' EXIT
 
 archive="$tmpdir/src.tar.gz"
 
+if [[ -n "$KCTL_ENV_LOCAL_SRC" ]]; then
+  if [[ ! -d "$KCTL_ENV_LOCAL_SRC" ]]; then
+    echo "Error: local source '$KCTL_ENV_LOCAL_SRC' is not a directory" >&2
+    exit 1
+  fi
+  src_root="$(cd "$KCTL_ENV_LOCAL_SRC" && pwd)"
+  echo "Installing from local source: $src_root"
+  echo "Note: checksum verification is skipped for local sources."
+else
 echo "Downloading $archive_url"
 curl -fsSL "$archive_url" -o "$archive"
 
@@ -302,6 +317,7 @@ for d in "$tmpdir/src"/*; do
     break
   fi
 done
+fi
 if [[ -z "${src_root:-}" || ! -d "$src_root" ]]; then
   echo "Failed to locate extracted source directory" >&2
   exit 1

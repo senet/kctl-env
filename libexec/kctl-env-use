@@ -14,6 +14,9 @@ if [[ -z "$version" ]]; then
   exit 1
 fi
 
+# Tolerate surrounding whitespace / CRLF from shell variables or files.
+version="$(normalize_version_string "$version")"
+
 # Allow raw versions or keywords
 case "$version" in
   auto|latest|stable|v*) : ;; # accept
@@ -26,10 +29,24 @@ if ! is_valid_version "$version"; then
   exit 1
 fi
 
-# Warn if specific version is not installed (non-blocking)
-if [[ "$version" =~ ^v[0-9] && ! -x "$KCTL_VERSIONS/$version/kubectl" ]]; then
-  kctl_warn "$version is not installed. Run: kctl-env install $version"
-fi
+# Warn if the pin cannot currently be resolved (non-blocking).
+case "$version" in
+  latest|stable)
+    [[ -x "$KCTL_VERSIONS/latest/kubectl" ]] ||
+      kctl_warn "$version is not installed. Run: kctl-env install $version"
+    ;;
+  v[0-9]*)
+    [[ -x "$KCTL_VERSIONS/$version/kubectl" ]] ||
+      kctl_warn "$version is not installed. Run: kctl-env install $version"
+    ;;
+esac
 
-echo "$version" > "$version_file"
+# Write atomically so a concurrent shim never sees a truncated pin file.
+mkdir -p "$KCTL_ENV_ROOT"
+tmp_version_file="$version_file.tmp.$$"
+trap 'rm -f "$tmp_version_file"' EXIT
+printf '%s\n' "$version" > "$tmp_version_file"
+mv -f "$tmp_version_file" "$version_file"
+trap - EXIT
+
 kctl_info "set global version to '$version'"

@@ -91,8 +91,8 @@ resolve_version() {
   fi
   # 3. Global version file
   if [[ -f "$KCTL_GLOBAL_VERSION_FILE" ]]; then
-    local globalver=""
-    IFS= read -r globalver < "$KCTL_GLOBAL_VERSION_FILE" || true
+    local globalver
+    globalver="$(read_version_file "$KCTL_GLOBAL_VERSION_FILE" || true)"
     if [[ "$globalver" == "auto" ]]; then
       local auto_ver
       auto_ver="$(resolve_auto_version || true)"

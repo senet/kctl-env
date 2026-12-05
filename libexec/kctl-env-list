@@ -24,10 +24,10 @@ resolve_active_version() {
   while [[ "$dir" != "/" ]]; do
     if [[ -f "$dir/.kubectl-version" ]]; then
       local ver
-      read -r ver < "$dir/.kubectl-version"
+      ver="$(read_version_file "$dir/.kubectl-version" || true)"
       if is_valid_version "$ver"; then
-        echo "$ver"
-        echo "$dir/.kubectl-version"
+        printf '%s\n' "$ver"
+        printf '%s\n' "$dir/.kubectl-version"
         return 0
       fi
     fi
@@ -37,10 +37,13 @@ resolve_active_version() {
   # 3. Global version file
   if [[ -f "$KCTL_GLOBAL_VERSION_FILE" ]]; then
     local gv
-    read -r gv < "$KCTL_GLOBAL_VERSION_FILE"
-    echo "$gv"
-    echo "$KCTL_GLOBAL_VERSION_FILE"
-    return 0
+    gv="$(read_version_file "$KCTL_GLOBAL_VERSION_FILE" || true)"
+    if is_valid_version "$gv"; then
+      printf '%s\n' "$gv"
+      printf '%s\n' "$KCTL_GLOBAL_VERSION_FILE"
+      return 0
+    fi
+    kctl_debug "ignoring invalid version '$gv' in $KCTL_GLOBAL_VERSION_FILE"
   fi
 
   return 1
@@ -61,27 +64,22 @@ resolve_auto() {
 # --- Resolve keywords (latest/stable) to actual v* directory ---
 
 resolve_keyword() {
-  local keyword="$1"
+  local keyword="$1" link target
   case "$keyword" in
-    latest)
-      # latest is typically a symlink; resolve its target name
-      if [[ -L "$KCTL_VERSIONS/latest" ]]; then
-        local target
-        target="$(readlink "$KCTL_VERSIONS/latest")"
-        basename "$target"
-        return 0
-      fi
-      ;;
+    latest) link="$KCTL_VERSIONS/latest" ;;
     stable)
-      # stable treated same as latest
-      if [[ -L "$KCTL_VERSIONS/latest" ]]; then
-        local target
-        target="$(readlink "$KCTL_VERSIONS/latest")"
-        basename "$target"
-        return 0
-      fi
+      link="$KCTL_VERSIONS/stable"
+      # Older installs only created 'latest'; fall back to it.
+      [[ -L "$link" ]] || link="$KCTL_VERSIONS/latest"
       ;;
+    *) return 1 ;;
   esac
+
+  if [[ -L "$link" ]]; then
+    target="$(readlink "$link")"
+    basename "$target"
+    return 0
+  fi
   return 1
 }
 
@@ -154,4 +152,6 @@ for v in "${versions[@]}"; do
   fi
 done
 
-[[ -n "$auto_note" ]] && echo "$auto_note"
+if [[ -n "$auto_note" ]]; then
+  echo "$auto_note"
+fi

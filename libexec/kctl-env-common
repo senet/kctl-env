@@ -32,6 +32,24 @@ compute_sha256() {
   fi
 }
 
+# --- Version-file parsing ---
+# Trim surrounding whitespace and a trailing CR (Windows/WSL editors).
+normalize_version_string() {
+  local v="$1"
+  v="${v%$'\r'}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+
+# Read the first line of a version file, normalised. Returns 1 if unreadable.
+read_version_file() {
+  local file="$1" v=""
+  [[ -r "$file" ]] || return 1
+  IFS= read -r v < "$file" || true
+  normalize_version_string "$v"
+}
+
 # --- Validation ---
 # Returns 0 if the string is a valid version token (keyword or vX.Y.Z variant).
 is_valid_version() {
@@ -44,14 +62,15 @@ find_kubectl_version_file() {
   while [[ "$dir" != "/" ]]; do
     if [[ -f "$dir/.kubectl-version" ]]; then
       local ver
-      read -r ver < "$dir/.kubectl-version"
+      ver="$(read_version_file "$dir/.kubectl-version" || true)"
       if is_valid_version "$ver"; then
         kctl_debug "found .kubectl-version in $dir: $ver"
-        echo "$ver"
+        printf '%s\n' "$ver"
         return 0
       else
+        # Keep searching upward: a stray invalid file should not mask a
+        # valid pin in a parent directory.
         kctl_warn "ignoring invalid version '$ver' in $dir/.kubectl-version"
-        return 1
       fi
     fi
     dir="$(dirname "$dir")"

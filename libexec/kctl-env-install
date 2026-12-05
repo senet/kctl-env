@@ -48,10 +48,22 @@ else
 fi
 
 version="$(resolve_version "$version_arg")"
+install_dir="$KCTL_VERSIONS/$version"
+
+# Keep both keyword symlinks pointing at the concrete version. Stable and
+# latest both resolve from dl.k8s.io/release/stable.txt today, but keeping
+# separate links means either keyword works as a shim path.
+link_keyword_versions() {
+  ln -sfn "$1" "$KCTL_VERSIONS/latest"
+  ln -sfn "$1" "$KCTL_VERSIONS/stable"
+}
 
 # Check if already installed
-if [[ -x "$KCTL_VERSIONS/$version/kubectl" ]]; then
-  kctl_info "kubectl $version is already installed at $KCTL_VERSIONS/$version"
+if [[ -x "$install_dir/kubectl" ]]; then
+  if [[ "$version_arg" == "latest" || "$version_arg" == "stable" ]]; then
+    link_keyword_versions "$install_dir"
+  fi
+  kctl_info "kubectl $version is already installed at $install_dir"
   exit 0
 fi
 
@@ -89,14 +101,13 @@ if ! ( echo "$(cat "$tmpdir/kubectl.sha256")  $tmpdir/kubectl" | sha256sum -c - 
   exit 1
 fi
 
-install_dir="$KCTL_VERSIONS/$version"
 mkdir -p "$install_dir"
 mv "$tmpdir/kubectl" "$install_dir/kubectl"
 chmod +x "$install_dir/kubectl"
 
-# Maintain a 'latest' symlink for convenience when installing latest/stable
+# Maintain keyword symlinks for convenience when installing latest/stable.
 if [[ "$version_arg" == "latest" || "$version_arg" == "stable" ]]; then
-  ln -sfn "$install_dir" "$KCTL_VERSIONS/latest"
+  link_keyword_versions "$install_dir"
 fi
 
 kctl_info "installed kubectl $version ($os/$arch) to $install_dir"

@@ -1,6 +1,6 @@
 # kctl-env: Kubectl Version Manager
 
-[![Release](https://img.shields.io/github/v/release/senet/kctl-env)](https://github.com/senet/kctl-env/releases)
+[![Release](https://img.shields.io/github/v/tag/senet/kctl-env)](https://github.com/senet/kctl-env/tags)
 [![License](https://img.shields.io/github/license/senet/kctl-env)](LICENSE)
 ![Shell](https://img.shields.io/badge/shell-bash-blue)
 

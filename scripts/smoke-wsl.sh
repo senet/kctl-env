@@ -8,7 +8,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 
-SMOKE_REF="${SMOKE_REF:-main}"
+# Default to the working tree so local changes are actually tested. Use
+# SMOKE_REF=main (or any tag/branch) to install from GitHub instead.
+SMOKE_REF="${SMOKE_REF:-local}"
 SKIP_KUBECTL_INSTALL="${SKIP_KUBECTL_INSTALL:-}"
 
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/kctl-env-smoke.XXXXXX")"
@@ -19,9 +21,18 @@ export KCTL_ENV_AUTO_PATH=0
 
 printf "==> Using KCTL_ENV_ROOT=%s\n" "$KCTL_ENV_ROOT"
 
+# Run the repo's installer, either against the local working tree or a
+# specific GitHub ref.
+run_installer() {
+  if [[ "$SMOKE_REF" == "local" ]]; then
+    KCTL_ENV_LOCAL_SRC="$repo_root" "$repo_root/install.sh"
+  else
+    "$repo_root/install.sh" "$SMOKE_REF"
+  fi
+}
+
 printf "==> Running installer (ref=%s)\n" "$SMOKE_REF"
-# Use the repo's installer, but install the specified ref from GitHub.
-"$repo_root/install.sh" "$SMOKE_REF"
+run_installer
 
 export PATH="$KCTL_ENV_ROOT/bin:$PATH"
 
@@ -65,7 +76,7 @@ printf "==> Validate PATH auto-config writes rc file\n"
 test_rc="$workdir/test_bashrc"
 touch "$test_rc"
 
-KCTL_ENV_AUTO_PATH=1 KCTL_ENV_RC_FILE="$test_rc" "$repo_root/install.sh" "$SMOKE_REF"
+KCTL_ENV_AUTO_PATH=1 KCTL_ENV_RC_FILE="$test_rc" run_installer
 
 if ! grep -Fq '# >>> kctl-env >>>' "$test_rc"; then
   echo "FAIL: marker block not found in $test_rc after KCTL_ENV_AUTO_PATH=1" >&2
@@ -77,7 +88,7 @@ if ! grep -Fq "$KCTL_ENV_ROOT/bin" "$test_rc"; then
 fi
 
 # Idempotency: run again and verify no duplicate blocks
-KCTL_ENV_AUTO_PATH=1 KCTL_ENV_RC_FILE="$test_rc" "$repo_root/install.sh" "$SMOKE_REF"
+KCTL_ENV_AUTO_PATH=1 KCTL_ENV_RC_FILE="$test_rc" run_installer
 marker_count="$(grep -c '# >>> kctl-env >>>' "$test_rc")"
 if [[ "$marker_count" -ne 1 ]]; then
   echo "FAIL: expected 1 marker block, found $marker_count (idempotency broken)" >&2

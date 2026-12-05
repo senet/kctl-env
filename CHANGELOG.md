@@ -4,6 +4,49 @@ All notable changes to this project will be documented in this file. This projec
 
 ## [Unreleased]
 
+### Added
+- `tests/run-tests.sh` — offline regression suite (no network) covering version
+  resolution, keyword handling, auto mode, version files, cache security, and
+  symlinked installs
+- `KCTL_ENV_LOCAL_SRC` (development only) lets `install.sh` install a local
+  working tree instead of fetching a GitHub archive
+- `KUBECONFIG` support in auto mode (colon-separated list, first
+  `current-context` wins)
+
+### Changed
+- System-package entrypoints resolve symlinks and keep the code root
+  (`/usr/lib/kctl-env`) separate from the runtime root (`~/.kctl-env`)
+- `stable` and `latest` both resolve through `versions/latest`; the installer
+  maintains both symlinks and refreshes them when the version is already
+  installed
+- `scripts/smoke-wsl.sh` now tests the local working tree by default
+  (`SMOKE_REF=local`); `SMOKE_REF=main` installs from GitHub
+- SHA-256 verification uses `sha256sum`, `shasum`, or `openssl` (macOS support)
+
+### Fixed
+- System installs (`make install PREFIX=...`, Debian, RPM) no longer fail to
+  source `libexec/kctl-env-common` when invoked through `/usr/bin` symlinks
+- `kctl-env use stable` now produces a working pin
+- `scripts/release.sh` is executable and updates the RPM `%changelog` section
+  (previously it corrupted the spec header and left `%changelog` stale)
+- Auto mode parses `kubectl version -o json` instead of the removed `--short`
+  flag
+- `.kubectl-version` and the global pin tolerate CRLF/whitespace, and an invalid
+  file no longer aborts the upward search
+- `kctl-env install` validates the requested and resolved version, rejecting
+  path traversal and malformed strings
+- `KCTL_VERSION=auto` performs auto resolution instead of being treated as a
+  literal version
+- `kctl-env list` exits 0 after printing
+- `kctl-env use` writes the pin atomically and creates `KCTL_ENV_ROOT`
+
+### Security
+- Cache timestamps and `KCTL_CLUSTER_TTL` are validated before shell arithmetic
+  (prevents command execution via a poisoned `cache/cluster-map`)
+- The installer shell-quotes the `PATH` entry it writes to shell rc files and
+  rejects non-absolute/`/`/multiline `KCTL_ENV_ROOT` values
+
+
 ## [v0.2.0] - 2026-04-11
 ### Added
 - `kctl-env list` command — show locally installed versions with active version marker

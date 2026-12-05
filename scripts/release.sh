@@ -10,8 +10,24 @@ if [[ -z "$new_version" ]]; then
   exit 1
 fi
 
+# Validate before using the value in sed expressions or file paths.
+if [[ ! "$new_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.]+)*$ ]]; then
+  echo "Invalid version '$new_version'. Expected semantic version like 0.3.0" >&2
+  exit 1
+fi
+
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
+
+# Portable in-place sed (GNU vs BSD/macOS).
+sed_inplace() {
+  local expr="$1" file="$2"
+  if sed --version >/dev/null 2>&1; then
+    sed -i "$expr" "$file"
+  else
+    sed -i '' "$expr" "$file"
+  fi
+}
 
 # Ensure working tree clean
 if ! git diff --quiet || ! git diff --cached --quiet; then
@@ -39,12 +55,25 @@ if [[ -f "$changelog_file" ]]; then
   mv "$tmp" "$changelog_file"
 fi
 
-# Update RPM spec Version field
+# Update RPM spec Version field and the %changelog section (at the bottom,
+# not line 1 — RPM %changelog must be the final section, newest entry first).
 spec_file="packaging/rpm/kctl-env.spec"
 if [[ -f "$spec_file" ]]; then
-  sed -i "s/^Version:\s*.*/Version:        $new_version/" "$spec_file"
-  # Update changelog
-  sed -i "1 a\\* $(date +"%a %b %d %Y") kctl-env Maintainers <kctl-env@example.com> - $new_version-1\\n- Release $new_version" "$spec_file"
+  sed_inplace "s/^Version:[[:space:]]*.*/Version:        $new_version/" "$spec_file"
+
+  changelog_entry="* $(date +"%a %b %d %Y") kctl-env Maintainers <kctl-env@example.com> - $new_version-1
+- Release $new_version"
+
+  if grep -q '^%changelog' "$spec_file"; then
+    tmp_spec="$(mktemp)"
+    awk -v entry="$changelog_entry" '
+      { print }
+      /^%changelog([[:space:]]|$)/ && !done { print entry; done = 1 }
+    ' "$spec_file" > "$tmp_spec"
+    mv "$tmp_spec" "$spec_file"
+  else
+    echo "Warning: %changelog section not found in $spec_file" >&2
+  fi
 fi
 
 # Commit changes

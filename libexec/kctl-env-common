@@ -17,6 +17,47 @@ kctl_warn()  { echo "kctl-env: warning: $*" >&2; }
 kctl_error() { echo "kctl-env: $*" >&2; }
 kctl_debug() { [[ -n "${KCTL_ENV_DEBUG:-}" ]] && echo "kctl-env: [debug] $*" >&2 || true; }
 
+# KCTL_CLUSTER_TTL is used in shell arithmetic. Bash arithmetic recursively
+# evaluates variable values (and array subscripts), so never pass untrusted
+# text to it.
+if [[ ! "$KCTL_CLUSTER_TTL" =~ ^[0-9]+$ ]]; then
+  kctl_warn "invalid KCTL_CLUSTER_TTL '$KCTL_CLUSTER_TTL'; using 300"
+  KCTL_CLUSTER_TTL=300
+fi
+
+# --- SHA256 (portable: Linux, macOS, OpenSSL) ---
+# Prints the lowercase hex digest for a file. Returns 1 if no tool is available.
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$file" | awk '{print $NF}'
+  else
+    return 1
+  fi
+}
+
+# --- Version-file parsing ---
+# Trim surrounding whitespace and a trailing CR (Windows/WSL editors).
+normalize_version_string() {
+  local v="$1"
+  v="${v%$'\r'}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+
+# Read the first line of a version file, normalised. Returns 1 if unreadable.
+read_version_file() {
+  local file="$1" v=""
+  [[ -r "$file" ]] || return 1
+  IFS= read -r v < "$file" || true
+  normalize_version_string "$v"
+}
+
 # --- Validation ---
 # Returns 0 if the string is a valid version token (keyword or vX.Y.Z variant).
 is_valid_version() {
@@ -29,14 +70,15 @@ find_kubectl_version_file() {
   while [[ "$dir" != "/" ]]; do
     if [[ -f "$dir/.kubectl-version" ]]; then
       local ver
-      read -r ver < "$dir/.kubectl-version"
+      ver="$(read_version_file "$dir/.kubectl-version" || true)"
       if is_valid_version "$ver"; then
         kctl_debug "found .kubectl-version in $dir: $ver"
-        echo "$ver"
+        printf '%s\n' "$ver"
         return 0
       else
+        # Keep searching upward: a stray invalid file should not mask a
+        # valid pin in a parent directory.
         kctl_warn "ignoring invalid version '$ver' in $dir/.kubectl-version"
-        return 1
       fi
     fi
     dir="$(dirname "$dir")"
@@ -45,17 +87,33 @@ find_kubectl_version_file() {
 }
 
 # --- Get current kube context ---
+# Honors KUBECONFIG (colon-separated, first file that sets current-context
+# wins, matching kubectl's merge order). Falls back to ~/.kube/config.
 get_current_context() {
-  local config="$HOME/.kube/config"
-  [[ -f "$config" ]] || { kctl_debug "no kubeconfig at $config"; return 1; }
-  local ctx
-  ctx="$(grep 'current-context:' "$config" | awk '{print $2}')"
-  if [[ -n "$ctx" ]]; then
-    kctl_debug "current context: $ctx"
-    echo "$ctx"
-    return 0
+  local -a files=()
+  local file ctx
+  if [[ -n "${KUBECONFIG:-}" ]]; then
+    IFS=':' read -r -a files <<< "$KUBECONFIG"
+  else
+    files=("$HOME/.kube/config")
   fi
-  kctl_debug "no current-context in kubeconfig"
+
+  for file in "${files[@]}"; do
+    [[ -n "$file" && -r "$file" ]] || continue
+    # Anchor to the top-level key and ignore text inside other values.
+    ctx="$(sed -n 's/^[[:space:]]*current-context:[[:space:]]*//p' "$file" | head -n1 | tr -d '\r')"
+    # Strip matching single/double quotes, then surrounding whitespace.
+    ctx="$(printf '%s' "$ctx" | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+    ctx="${ctx#"${ctx%%[![:space:]]*}"}"
+    ctx="${ctx%"${ctx##*[![:space:]]}"}"
+    if [[ -n "$ctx" ]]; then
+      kctl_debug "current context: $ctx (from $file)"
+      printf '%s\n' "$ctx"
+      return 0
+    fi
+  done
+
+  kctl_debug "no current-context found in kubeconfig"
   return 1
 }
 
@@ -67,7 +125,13 @@ get_cached_version_for_context() {
   [[ -f "$KCTL_CLUSTER_MAP" ]] || return 1
   while read -r c v t; do
     [[ "$c" != "$context" ]] && continue
-    local ts=${t:-0}
+    local ts="${t:-0}"
+    if [[ ! "$ts" =~ ^[0-9]+$ ]]; then
+      # Corrupt/poisoned cache line: ignore it rather than feeding it to
+      # shell arithmetic.
+      kctl_debug "ignoring malformed cache timestamp for context '$context'"
+      continue
+    fi
     if [[ $((now - ts)) -lt $KCTL_CLUSTER_TTL ]]; then
       kctl_debug "cache hit for context '$context': $v (age=$((now - ts))s)"
       echo "$v"
@@ -82,21 +146,29 @@ get_cached_version_for_context() {
 # --- Update cache: context -> version (safe: awk string match, prune stale) ---
 update_cluster_map_cache() {
   local context="$1" version="$2"
-  local now
+  local now tmp_file source
   now=$(date +%s)
   mkdir -p "$(dirname "$KCTL_CLUSTER_MAP")"
   local prune_threshold=$(( KCTL_CLUSTER_TTL * 10 ))
+  # Write to a unique temp file so concurrent shims cannot clobber each
+  # other's partial output, then rename atomically.
+  tmp_file="$(mktemp "${KCTL_CLUSTER_MAP}.tmp.XXXXXX")" || return 1
+  source="$KCTL_CLUSTER_MAP"
+  [[ -f "$source" ]] || source=/dev/null
   # Use awk with string comparison (not regex) to avoid injection, and prune stale entries
-  awk -v ctx="$context" -v now="$now" -v threshold="$prune_threshold" '
+  if ! awk -v ctx="$context" -v now="$now" -v threshold="$prune_threshold" '
     {
       if ($1 == ctx) next
       ts = $3 + 0
       if ((now - ts) > threshold) next
       print
     }
-  ' "$KCTL_CLUSTER_MAP" 2>/dev/null > "$KCTL_CLUSTER_MAP.tmp" || true
-  echo "$context $version $now" >> "$KCTL_CLUSTER_MAP.tmp"
-  mv "$KCTL_CLUSTER_MAP.tmp" "$KCTL_CLUSTER_MAP"
+  ' "$source" 2>/dev/null > "$tmp_file"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
+  echo "$context $version $now" >> "$tmp_file"
+  mv -f "$tmp_file" "$KCTL_CLUSTER_MAP"
   kctl_debug "cache updated: $context → $version"
 }
 
@@ -121,10 +193,33 @@ find_resolver_kubectl() {
 
 # --- Query server version ---
 query_server_version() {
-  local resolver
+  local resolver json server_json version=""
   resolver="$(find_resolver_kubectl)" || return 1
   kctl_debug "querying server version via $resolver"
-  "$resolver" version --client=false --short 2>/dev/null | grep 'Server Version:' | awk '{print $3}'
+
+  # Modern kubectl: '--short' was removed, and JSON output is stable.
+  if json="$("$resolver" version -o json 2>/dev/null)"; then
+    server_json="$(printf '%s' "$json" | tr -d '\n' | grep -o '"serverVersion"[^}]*' | head -n1)"
+    if [[ -n "$server_json" ]]; then
+      version="$(printf '%s' "$server_json" |
+        grep -o '"gitVersion"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        head -n1 |
+        sed -E 's/.*"([^"]*)"$/\1/')"
+    fi
+  fi
+
+  # Fallback for older kubectl or non-JSON output.
+  if [[ -z "$version" ]]; then
+    version="$("$resolver" version 2>/dev/null | awk '/Server Version:/ {print $3; exit}')"
+  fi
+
+  version="$(printf '%s' "$version" | tr -d '\r\n')"
+  if is_valid_version "$version"; then
+    printf '%s\n' "$version"
+    return 0
+  fi
+  kctl_debug "could not determine a valid server version"
+  return 1
 }
 
 # --- Portable version sort (descending) ---

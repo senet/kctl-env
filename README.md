@@ -1,6 +1,6 @@
 # kctl-env: Kubectl Version Manager
 
-[![Release](https://img.shields.io/github/v/release/senet/kctl-env)](https://github.com/senet/kctl-env/releases)
+[![Release](https://img.shields.io/github/v/tag/senet/kctl-env)](https://github.com/senet/kctl-env/tags)
 [![License](https://img.shields.io/github/license/senet/kctl-env)](LICENSE)
 ![Shell](https://img.shields.io/badge/shell-bash-blue)
 
@@ -146,9 +146,10 @@ source "${KCTL_ENV_ROOT:-$HOME/.kctl-env}/etc/kctl-env-completion.zsh"
 
 ## Implementation Notes
 
-- Pure Bash, zero dependencies beyond standard POSIX tools: curl, grep, sed, awk, sha256sum.
+- Pure Bash, zero dependencies beyond standard POSIX tools: curl, grep, sed, awk. SHA-256 verification uses whichever of `sha256sum`, `shasum`, or `openssl` is available (so macOS works out of the box).
 - Apple Silicon: set `KCTL_ARCH=amd64` when installing older versions lacking arm64 builds to use Rosetta emulation.
 - Auto mode cache TTL can be tuned with `KCTL_CLUSTER_TTL` (default: 300 seconds).
+- Auto mode honors `KUBECONFIG` (colon-separated list; the first file with a `current-context` wins).
 
 ## Architecture
 
@@ -191,7 +192,7 @@ kctl-env install vX.Y.Z
 
 ### Auto mode shows "latest" instead of matching cluster version
 
-Auto mode needs a valid kubeconfig with a current context set and at least one installed kubectl binary to query the server. Verify:
+Auto mode needs a valid kubeconfig with a current context set and at least one installed kubectl binary to query the server. It reads `KUBECONFIG` when set, otherwise `~/.kube/config`. Verify:
 
 1. `kubectl config current-context` returns a valid context
 2. At least one version is installed: `kctl-env list`
@@ -223,6 +224,24 @@ Next 6 months: Month 1—CI across Ubuntu/macOS/WSL, release automation, and sec
 Months 2–3—shell completions, offline/mirror mode, and post-switch hooks.
 Months 4–6—distribution (Homebrew, Debian/RPM), performance profiling (<10ms shim), optional plugin system.
 Progress tracked via GitHub Issues/Projects.
+
+## Testing
+
+Offline regression suite (no network, isolated temp roots):
+
+```sh
+./tests/run-tests.sh
+```
+
+End-to-end smoke test (installs the working tree into a temp root; requires `curl`):
+
+```sh
+./scripts/smoke-wsl.sh
+# Skip the kubectl download:
+SKIP_KUBECTL_INSTALL=1 ./scripts/smoke-wsl.sh
+# Test a GitHub ref instead of the local tree:
+SMOKE_REF=main ./scripts/smoke-wsl.sh
+```
 
 ## Changelog
 

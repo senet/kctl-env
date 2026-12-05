@@ -12,18 +12,41 @@ if [[ -z "$version_arg" ]]; then
   exit 1
 fi
 
+# Validate and normalise the requested version before it reaches a URL or a
+# filesystem path. Only keywords and vX.Y.Z-style strings are accepted.
+case "$version_arg" in
+  latest|stable)
+    ;;
+  *)
+    if [[ "$version_arg" == v* ]]; then
+      candidate="$version_arg"
+    else
+      candidate="v$version_arg"
+    fi
+    if ! is_valid_version "$candidate"; then
+      kctl_error "invalid version '$version_arg'. Expected: latest, stable, or vX.Y.Z"
+      exit 1
+    fi
+    version_arg="$candidate"
+    ;;
+esac
+
 # Resolve version string
 resolve_version() {
-  local v="$1"
+  local v="$1" resolved
   if [[ "$v" == "latest" || "$v" == "stable" ]]; then
-    curl -fsSL https://dl.k8s.io/release/stable.txt
+    if ! resolved="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"; then
+      kctl_error "failed to resolve $v from dl.k8s.io"
+      exit 1
+    fi
+    printf '%s\n' "$resolved"
     return 0
   fi
   # ensure leading v
   if [[ "$v" =~ ^v ]]; then
-    echo "$v"
+    printf '%s\n' "$v"
   else
-    echo "v$v"
+    printf 'v%s\n' "$v"
   fi
 }
 
@@ -48,10 +71,29 @@ else
 fi
 
 version="$(resolve_version "$version_arg")"
+# Defend against a malformed/compromised stable.txt resolving to something
+# that is not a concrete release (e.g. path traversal or a keyword).
+version="$(printf '%s' "$version" | tr -d '\r\n')"
+if [[ ! "$version" =~ ^v[0-9] ]] || ! is_valid_version "$version"; then
+  kctl_error "resolved invalid version '$version' for '$version_arg'"
+  exit 1
+fi
+install_dir="$KCTL_VERSIONS/$version"
+
+# Keep both keyword symlinks pointing at the concrete version. Stable and
+# latest both resolve from dl.k8s.io/release/stable.txt today, but keeping
+# separate links means either keyword works as a shim path.
+link_keyword_versions() {
+  ln -sfn "$1" "$KCTL_VERSIONS/latest"
+  ln -sfn "$1" "$KCTL_VERSIONS/stable"
+}
 
 # Check if already installed
-if [[ -x "$KCTL_VERSIONS/$version/kubectl" ]]; then
-  kctl_info "kubectl $version is already installed at $KCTL_VERSIONS/$version"
+if [[ -x "$install_dir/kubectl" ]]; then
+  if [[ "$version_arg" == "latest" || "$version_arg" == "stable" ]]; then
+    link_keyword_versions "$install_dir"
+  fi
+  kctl_info "kubectl $version is already installed at $install_dir"
   exit 0
 fi
 
@@ -62,8 +104,9 @@ url_base="https://dl.k8s.io/release/$version/bin/$os/$arch"
 kubectl_url="$url_base/kubectl"
 kubectl_sha_url="$url_base/kubectl.sha256"
 
-# Prepare dirs
-mkdir -p "$KCTL_VERSIONS/$version" "$KCTL_CACHE"
+# Prepare library dirs. The version directory itself is created only after
+# the download has been verified, so failures leave no empty directories.
+mkdir -p "$KCTL_VERSIONS" "$KCTL_CACHE"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
@@ -83,20 +126,32 @@ fi
 
 # Download binary after sha256 fetched
 curl -fsSL "$kubectl_url" -o "$tmpdir/kubectl"
-# sha256sum expects "<sum>  <file>" format
-if ! ( echo "$(cat "$tmpdir/kubectl.sha256")  $tmpdir/kubectl" | sha256sum -c - >/dev/null ); then
-  echo "kctl-env: checksum verification failed for $version" >&2
+
+# Verify by computing the digest ourselves. This avoids a hard dependency on
+# GNU 'sha256sum -c' (macOS ships shasum, and some images only have openssl).
+expected_sha="$(awk 'NR==1 {print $1}' "$tmpdir/kubectl.sha256" | tr '[:upper:]' '[:lower:]')"
+if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+  kctl_error "malformed SHA256 file for $version"
+  exit 1
+fi
+actual_sha="$(compute_sha256 "$tmpdir/kubectl" || true)"
+actual_sha="$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')"
+if [[ -z "$actual_sha" ]]; then
+  kctl_error "no SHA256 tool found (tried sha256sum, shasum, openssl)"
+  exit 1
+fi
+if [[ "$expected_sha" != "$actual_sha" ]]; then
+  kctl_error "checksum verification failed for $version"
   exit 1
 fi
 
-install_dir="$KCTL_VERSIONS/$version"
 mkdir -p "$install_dir"
 mv "$tmpdir/kubectl" "$install_dir/kubectl"
 chmod +x "$install_dir/kubectl"
 
-# Maintain a 'latest' symlink for convenience when installing latest/stable
+# Maintain keyword symlinks for convenience when installing latest/stable.
 if [[ "$version_arg" == "latest" || "$version_arg" == "stable" ]]; then
-  ln -sfn "$install_dir" "$KCTL_VERSIONS/latest"
+  link_keyword_versions "$install_dir"
 fi
 
 kctl_info "installed kubectl $version ($os/$arch) to $install_dir"

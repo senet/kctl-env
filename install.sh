@@ -15,6 +15,23 @@ KCTL_ENV_REF="${KCTL_ENV_REF:-}"
 KCTL_ENV_SKIP_VERIFY="${KCTL_ENV_SKIP_VERIFY:-}"
 KCTL_ENV_AUTO_PATH="${KCTL_ENV_AUTO_PATH:-}"
 KCTL_ENV_RC_FILE="${KCTL_ENV_RC_FILE:-}"
+KCTL_ENV_LOCAL_SRC="${KCTL_ENV_LOCAL_SRC:-}"
+
+# Sanity-check the install root before anything is written to it or to an rc
+# file. Reject non-absolute paths, '/', and control characters (the value is
+# later embedded in a shell rc).
+if [[ "$KCTL_ENV_ROOT" != /* ]]; then
+  echo "Error: KCTL_ENV_ROOT must be an absolute path (got '$KCTL_ENV_ROOT')." >&2
+  exit 1
+fi
+if [[ "$KCTL_ENV_ROOT" == "/" ]]; then
+  echo "Error: refusing to install into /." >&2
+  exit 1
+fi
+if [[ "$KCTL_ENV_ROOT" == *$'\n'* || "$KCTL_ENV_ROOT" == *$'\r'* ]]; then
+  echo "Error: KCTL_ENV_ROOT must not contain newlines." >&2
+  exit 1
+fi
 
 usage() {
   cat <<EOF
@@ -29,6 +46,9 @@ Arguments:
 Environment:
   KCTL_ENV_ROOT  Install root (default: ~/.kctl-env)
   KCTL_ENV_REF   Alternative to passing ref as argument (required if ref not provided)
+  KCTL_ENV_LOCAL_SRC
+                Install from a local source directory instead of GitHub
+                (development/testing only; no checksum verification)
   KCTL_ENV_AUTO_PATH
                 Auto-configure PATH in your shell rc.
                 - unset: prompt on WSL (if /dev/tty is available), otherwise disabled
@@ -52,7 +72,7 @@ if [[ "${ref_from_input:-}" == "-h" || "${ref_from_input:-}" == "--help" ]]; the
 fi
 
 ref="${ref_from_input:-$KCTL_ENV_REF}"
-if [[ -z "$ref" ]]; then
+if [[ -z "$ref" && -z "$KCTL_ENV_LOCAL_SRC" ]]; then
   echo "Error: No ref specified. For supply-chain security, you must explicitly specify a version tag or branch." >&2
   echo "Usage: $0 <ref>  (e.g., v0.1.1 or main)" >&2
   echo "See: curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh | bash -s -- <ref>" >&2
@@ -60,10 +80,12 @@ if [[ -z "$ref" ]]; then
 fi
 
 archive_url=""
-case "$ref" in
-  v*) archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${ref}.tar.gz" ;;
-  *)  archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${ref}.tar.gz" ;;
-esac
+if [[ -z "$KCTL_ENV_LOCAL_SRC" ]]; then
+  case "$ref" in
+    v*) archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${ref}.tar.gz" ;;
+    *)  archive_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${ref}.tar.gz" ;;
+  esac
+fi
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "Missing required command: $1" >&2; exit 1; }
@@ -157,8 +179,18 @@ ensure_path_in_rc() {
   local bin_path="$2"
   local marker_begin="# >>> kctl-env >>>"
   local marker_end="# <<< kctl-env <<<"
-  local stamp
+  local stamp quoted_bin export_line
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+
+  if [[ "$bin_path" == *$'\n'* || "$bin_path" == *$'\r'* ]]; then
+    echo "Error: refusing to write a PATH entry containing newlines." >&2
+    return 1
+  fi
+
+  # Shell-quote the path. A raw value would allow command substitution (or a
+  # broken PATH) if KCTL_ENV_ROOT contained $, backticks, quotes, or spaces.
+  quoted_bin="$(printf '%q' "$bin_path")"
+  export_line="export PATH=${quoted_bin}:\$PATH"
 
   mkdir -p "$(dirname "$rc_file")"
   touch "$rc_file"
@@ -172,7 +204,7 @@ ensure_path_in_rc() {
   if grep -Fq "$marker_begin" "$rc_file" 2>/dev/null; then
     # Marker block exists: ensure PATH line inside the block uses the current bin_path.
     tmp_rc="${rc_file}.kctl-env-tmp.$$"
-    awk -v mb="$marker_begin" -v me="$marker_end" -v bp="$bin_path" '
+    EXPORT_LINE="$export_line" awk -v mb="$marker_begin" -v me="$marker_end" '
       BEGIN { inblock = 0 }
       {
         if ($0 == mb) {
@@ -186,7 +218,7 @@ ensure_path_in_rc() {
           next
         }
         if (inblock && $0 ~ /^[[:space:]]*export[[:space:]]+PATH=/) {
-          print "export PATH=\"" bp ":\$PATH\""
+          print ENVIRON["EXPORT_LINE"]
           next
         }
         print
@@ -203,7 +235,7 @@ ensure_path_in_rc() {
     echo
     echo "$marker_begin"
     echo "# Added by kctl-env installer${stamp:+ on $stamp}"
-    echo "export PATH=\"$bin_path:\$PATH\""
+    echo "$export_line"
     echo "$marker_end"
   } >> "$rc_file"
 }
@@ -213,6 +245,15 @@ trap 'rm -rf "$tmpdir"' EXIT
 
 archive="$tmpdir/src.tar.gz"
 
+if [[ -n "$KCTL_ENV_LOCAL_SRC" ]]; then
+  if [[ ! -d "$KCTL_ENV_LOCAL_SRC" ]]; then
+    echo "Error: local source '$KCTL_ENV_LOCAL_SRC' is not a directory" >&2
+    exit 1
+  fi
+  src_root="$(cd "$KCTL_ENV_LOCAL_SRC" && pwd)"
+  echo "Installing from local source: $src_root"
+  echo "Note: checksum verification is skipped for local sources."
+else
 echo "Downloading $archive_url"
 curl -fsSL "$archive_url" -o "$archive"
 
@@ -264,7 +305,12 @@ else
   echo "Note: Checksum verification skipped for branch '$ref' (not available for auto-generated archives)"
 fi
 
-# Extract
+# Extract. Reject absolute paths and parent-directory members first: tar
+# implementations differ in how (or whether) they sanitise member names.
+if tar -tzf "$archive" 2>/dev/null | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "Error: archive contains unsafe member paths; refusing to extract." >&2
+  exit 1
+fi
 mkdir -p "$tmpdir/src"
 tar -xzf "$archive" -C "$tmpdir/src"
 
@@ -276,6 +322,7 @@ for d in "$tmpdir/src"/*; do
     break
   fi
 done
+fi
 if [[ -z "${src_root:-}" || ! -d "$src_root" ]]; then
   echo "Failed to locate extracted source directory" >&2
   exit 1

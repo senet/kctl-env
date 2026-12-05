@@ -1,12 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-default_root="$(cd -- "$script_dir/.." && pwd)"
+# --- Bootstrap ---
+# Resolve symlinks so the code root is correct for both direct installs and
+# system packages (/usr/bin/kctl-env -> /usr/lib/kctl-env/bin/kctl-env).
+# The runtime root (versions/, cache/, version) is kept separate.
+resolve_dir() {
+  local path="$1" link dir hops=0
+  while [[ -L "$path" ]]; do
+    hops=$((hops + 1))
+    if (( hops > 40 )); then
+      echo "kctl-env: too many symlink levels resolving $1" >&2
+      return 1
+    fi
+    dir="$(cd -P "$(dirname "$path")" && pwd)"
+    link="$(readlink "$path")"
+    [[ "$link" == /* ]] || link="$dir/$link"
+    path="$link"
+  done
+  cd -P "$(dirname "$path")" && pwd
+}
 
-KCTL_ENV_ROOT="${KCTL_ENV_ROOT:-$default_root}"
+script_dir="$(resolve_dir "${BASH_SOURCE[0]}")"
+code_root="$(cd -P "$script_dir/.." && pwd)"
+
+if [[ -n "${KCTL_ENV_ROOT:-}" ]]; then
+  : # explicit override wins
+elif [[ -w "$code_root" && ( -d "$code_root/versions" || -f "$code_root/version" ) ]]; then
+  # Self-contained install (install.sh) or a repo checkout.
+  KCTL_ENV_ROOT="$code_root"
+else
+  # System package: code lives under /usr/lib/kctl-env, runtime in the user home.
+  KCTL_ENV_ROOT="$HOME/.kctl-env"
+fi
 export KCTL_ENV_ROOT
-LIBEXEC="$KCTL_ENV_ROOT/libexec"
+
+# Internal modules always ship next to this script, regardless of runtime root.
+LIBEXEC="$code_root/libexec"
 
 usage() {
   cat <<EOF

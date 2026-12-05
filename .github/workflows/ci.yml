@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install kcov
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y kcov
+
+      - name: Run tests with coverage
+        env:
+          # Symlinked test roots keep kcov's reported filenames repo-relative.
+          KCTL_ENV_TEST_SYMLINK: "1"
+        run: |
+          kcov \
+            --include-path="$PWD/bin,$PWD/libexec" \
+            coverage \
+            ./tests/run-tests.sh
+
+      - name: Show coverage summary
+        run: |
+          report="coverage/run-tests.sh/cobertura.xml"
+          test -f "$report"
+          grep -o 'line-rate="[^"]*"' "$report" | head -n 1
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/run-tests.sh/cobertura.xml

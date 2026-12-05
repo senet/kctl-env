@@ -3,6 +3,9 @@ cache/
 tmp/
 testhome/
 
+# Test coverage output
+coverage/
+
 # Installed kubectl binaries (managed at runtime)
 versions/**
 !versions/.gitkeep

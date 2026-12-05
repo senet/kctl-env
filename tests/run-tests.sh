@@ -44,8 +44,14 @@ FAKE
 new_root() {
   local root="$1/root" home="$1/home"
   mkdir -p "$root"/{bin,libexec,versions/v1.33.0,cache} "$home/.kube"
-  cp "$repo_root"/bin/* "$root/bin/"
-  cp "$repo_root"/libexec/* "$root/libexec/"
+  if [[ "${KCTL_ENV_TEST_SYMLINK:-0}" == "1" ]]; then
+    # Symlinked copies keep kcov's reported filenames repo-relative.
+    ln -s "$repo_root"/bin/* "$root/bin/"
+    ln -s "$repo_root"/libexec/* "$root/libexec/"
+  else
+    cp "$repo_root"/bin/* "$root/bin/"
+    cp "$repo_root"/libexec/* "$root/libexec/"
+  fi
   chmod +x "$root/bin/"*
   write_fake_kubectl "$root/versions/v1.33.0"
   printf 'current-context: ctx1\n' > "$home/.kube/config"

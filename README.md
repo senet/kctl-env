@@ -1,6 +1,8 @@
 # kctl-env: Kubectl Version Manager
 
+[![CI](https://github.com/senet/kctl-env/actions/workflows/ci.yml/badge.svg)](https://github.com/senet/kctl-env/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/tag/senet/kctl-env)](https://github.com/senet/kctl-env/tags)
+[![Coverage](https://codecov.io/gh/senet/kctl-env/branch/main/graph/badge.svg)](https://codecov.io/gh/senet/kctl-env)
 [![License](https://img.shields.io/github/license/senet/kctl-env)](LICENSE)
 ![Shell](https://img.shields.io/badge/shell-bash-blue)
 

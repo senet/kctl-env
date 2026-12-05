@@ -72,7 +72,7 @@ Priority 4: Fallback to "latest"
 
 When the global version is set to `auto`:
 
-1. Read current kube context from `~/.kube/config`
+1. Read current kube context from `KUBECONFIG` (colon-separated; first file with `current-context` wins) or `~/.kube/config`
 2. Check `cache/cluster-map` for a cached version (if within TTL)
 3. If cache miss: use an installed kubectl to query the cluster's server version
 4. Cache the result with a timestamp
@@ -136,7 +136,8 @@ kubectl get pods
 ├── versions/
 │   ├── v1.33.0/kubectl         # Installed binary
 │   ├── v1.32.0/kubectl
-│   └── latest -> v1.33.0/     # Symlink
+│   ├── latest -> v1.33.0/     # Symlink (latest)
+│   └── stable -> v1.33.0/     # Symlink (stable)
 ├── cache/
 │   └── cluster-map             # Context → version cache
 └── version                     # Global version pin (auto/latest/vX.Y.Z)
@@ -150,14 +151,17 @@ kubectl get pods
 | Path traversal via `.kubectl-version` | `is_valid_version()` rejects non-semver strings |
 | Path traversal via `kctl-env use` | Input validation before writing version file |
 | Cache injection (regex metacharacters in context name) | `awk` string comparison instead of `grep -E` |
+| Cache injection (arithmetic in timestamps/TTL) | Timestamps and `KCTL_CLUSTER_TTL` must be digits before use in shell arithmetic |
+| Installer rc injection | `PATH` value is `printf %q`-quoted; non-absolute/`/`/multiline roots rejected |
+| Install path traversal | `kctl-env install` validates the requested and resolved version |
 | Stale cache growth | Automatic pruning of entries older than 10x TTL |
 | Curl-pipe install | Tagged releases require checksum; `KCTL_ENV_SKIP_VERIFY=1` to opt out |
 
 ## Design Principles
 
-- **Pure Bash, zero external runtime dependencies** — only standard POSIX tools (curl, grep, sed, awk, sha256sum)
+- **Pure Bash, zero external runtime dependencies** — only standard POSIX tools (curl, grep, sed, awk; SHA-256 via `sha256sum`, `shasum`, or `openssl`)
 - **Fast shim** — minimize subshells in the hot path; `exec` replaces the shim process
 - **DRY** — shared functions in `kctl-env-common`, sourced by all scripts
 - **Portable** — GNU `sort -V` preferred, with awk-based POSIX fallback for macOS/BSD
-- **Relocatable** — `KCTL_ENV_ROOT` makes the entire install movable
+- **Relocatable** — `KCTL_ENV_ROOT` makes the entire install movable; system packages resolve symlinks and keep code (`/usr/lib/kctl-env`) separate from runtime state (`~/.kctl-env`)
 - **tfenv/rbenv conventions** — familiar UX for developers using similar version managers

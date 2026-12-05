@@ -95,9 +95,22 @@ fi
 
 # Download binary after sha256 fetched
 curl -fsSL "$kubectl_url" -o "$tmpdir/kubectl"
-# sha256sum expects "<sum>  <file>" format
-if ! ( echo "$(cat "$tmpdir/kubectl.sha256")  $tmpdir/kubectl" | sha256sum -c - >/dev/null ); then
-  echo "kctl-env: checksum verification failed for $version" >&2
+
+# Verify by computing the digest ourselves. This avoids a hard dependency on
+# GNU 'sha256sum -c' (macOS ships shasum, and some images only have openssl).
+expected_sha="$(awk 'NR==1 {print $1}' "$tmpdir/kubectl.sha256" | tr '[:upper:]' '[:lower:]')"
+if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+  kctl_error "malformed SHA256 file for $version"
+  exit 1
+fi
+actual_sha="$(compute_sha256 "$tmpdir/kubectl" || true)"
+actual_sha="$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')"
+if [[ -z "$actual_sha" ]]; then
+  kctl_error "no SHA256 tool found (tried sha256sum, shasum, openssl)"
+  exit 1
+fi
+if [[ "$expected_sha" != "$actual_sha" ]]; then
+  kctl_error "checksum verification failed for $version"
   exit 1
 fi
 

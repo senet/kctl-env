@@ -60,17 +60,33 @@ find_kubectl_version_file() {
 }
 
 # --- Get current kube context ---
+# Honors KUBECONFIG (colon-separated, first file that sets current-context
+# wins, matching kubectl's merge order). Falls back to ~/.kube/config.
 get_current_context() {
-  local config="$HOME/.kube/config"
-  [[ -f "$config" ]] || { kctl_debug "no kubeconfig at $config"; return 1; }
-  local ctx
-  ctx="$(grep 'current-context:' "$config" | awk '{print $2}')"
-  if [[ -n "$ctx" ]]; then
-    kctl_debug "current context: $ctx"
-    echo "$ctx"
-    return 0
+  local -a files=()
+  local file ctx
+  if [[ -n "${KUBECONFIG:-}" ]]; then
+    IFS=':' read -r -a files <<< "$KUBECONFIG"
+  else
+    files=("$HOME/.kube/config")
   fi
-  kctl_debug "no current-context in kubeconfig"
+
+  for file in "${files[@]}"; do
+    [[ -n "$file" && -r "$file" ]] || continue
+    # Anchor to the top-level key and ignore text inside other values.
+    ctx="$(sed -n 's/^[[:space:]]*current-context:[[:space:]]*//p' "$file" | head -n1 | tr -d '\r')"
+    # Strip matching single/double quotes, then surrounding whitespace.
+    ctx="$(printf '%s' "$ctx" | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+    ctx="${ctx#"${ctx%%[![:space:]]*}"}"
+    ctx="${ctx%"${ctx##*[![:space:]]}"}"
+    if [[ -n "$ctx" ]]; then
+      kctl_debug "current context: $ctx (from $file)"
+      printf '%s\n' "$ctx"
+      return 0
+    fi
+  done
+
+  kctl_debug "no current-context found in kubeconfig"
   return 1
 }
 

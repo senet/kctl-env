@@ -42,7 +42,7 @@ FAKE
 
 # new_root <case-dir> -> prints the runtime root; also creates <case-dir>/home
 new_root() {
-  local base="$1" root="$1/root" home="$1/home"
+  local root="$1/root" home="$1/home"
   mkdir -p "$root"/{bin,libexec,versions/v1.33.0,cache} "$home/.kube"
   cp "$repo_root"/bin/* "$root/bin/"
   cp "$repo_root"/libexec/* "$root/libexec/"
@@ -126,6 +126,7 @@ t="$tmp_root/injection"; root="$(new_root "$t")"; home="$t/home"
 printf 'auto\n' > "$root/version"
 marker="$t/cache-pwn"
 
+# shellcheck disable=SC2016 # intentional literal injection payload
 printf 'ctx1 v1.33.0 PATH[$(touch %s)]\n' "$marker" > "$root/cache/cluster-map"
 out="$(KCTL_ENV_ROOT="$root" HOME="$home" "$root/bin/kubectl" version 2>&1)" || true
 assert_not_exists "$marker" "poisoned cache timestamp cannot execute commands"
@@ -133,6 +134,7 @@ assert_contains "FAKE-KUBECTL" "$out" "shim still runs after a poisoned cache li
 
 marker="$t/ttl-pwn"
 rm -f "$root/cache/cluster-map"
+# shellcheck disable=SC2016 # intentional literal injection payload
 ttl_inject='PATH[$(touch '"$marker"')]'
 out="$(KCTL_CLUSTER_TTL="$ttl_inject" KCTL_ENV_ROOT="$root" HOME="$home" "$root/bin/kubectl" version 2>&1)" || true
 assert_not_exists "$marker" "poisoned KCTL_CLUSTER_TTL cannot execute commands"

@@ -5,59 +5,111 @@
 set -euo pipefail
 
 # --- Bootstrap ---
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-default_root="$(cd -- "$script_dir/.." && pwd)"
-KCTL_ENV_ROOT="${KCTL_ENV_ROOT:-$default_root}"
+# BASH_SOURCE[0] is the symlink path when invoked via a package symlink
+# (e.g. /usr/bin/kubectl -> /usr/lib/kctl-env/bin/kubectl). Resolve it so the
+# code root (libexec/) is found, and keep the runtime root (versions/, cache/,
+# version) separate so system installs can store state in the user's home.
+resolve_dir() {
+  local path="$1" link dir hops=0
+  while [[ -L "$path" ]]; do
+    hops=$((hops + 1))
+    if (( hops > 40 )); then
+      echo "kctl-env: too many symlink levels resolving $1" >&2
+      return 1
+    fi
+    dir="$(cd -P "$(dirname "$path")" && pwd)"
+    link="$(readlink "$path")"
+    [[ "$link" == /* ]] || link="$dir/$link"
+    path="$link"
+  done
+  cd -P "$(dirname "$path")" && pwd
+}
 
-# Source shared functions (logging, version resolution helpers, cache)
+script_dir="$(resolve_dir "${BASH_SOURCE[0]}")"
+code_root="$(cd -P "$script_dir/.." && pwd)"
+
+if [[ -n "${KCTL_ENV_ROOT:-}" ]]; then
+  : # explicit override wins
+elif [[ -w "$code_root" && ( -d "$code_root/versions" || -f "$code_root/version" ) ]]; then
+  # Self-contained install (install.sh) or a repo checkout.
+  KCTL_ENV_ROOT="$code_root"
+else
+  # System package: code lives under /usr/lib/kctl-env, runtime in the user home.
+  KCTL_ENV_ROOT="$HOME/.kctl-env"
+fi
+
+# Source shared functions from the *code* root, not the runtime root.
 # shellcheck source=../libexec/kctl-env-common
-source "$KCTL_ENV_ROOT/libexec/kctl-env-common"
+source "$code_root/libexec/kctl-env-common"
 
 # --- Version Resolution ---
+resolve_auto_version() {
+  local context version
+  context="$(get_current_context)" || {
+    kctl_debug "auto mode: no context found"
+    return 1
+  }
+  version="$(get_cached_version_for_context "$context" || true)"
+  if [[ -n "$version" ]]; then
+    printf '%s\n' "$version"
+    return 0
+  fi
+  # Cache miss: query the cluster and populate the cache.
+  version="$(query_server_version || true)"
+  if [[ -n "$version" ]]; then
+    update_cluster_map_cache "$context" "$version" || true
+    printf '%s\n' "$version"
+    return 0
+  fi
+  kctl_debug "auto mode: could not query server version"
+  return 1
+}
+
 resolve_version() {
   # 1. Env var
   if [[ -n "${KCTL_VERSION:-}" ]]; then
     kctl_debug "version from KCTL_VERSION env: $KCTL_VERSION"
-    echo "$KCTL_VERSION"
-    return 0
+    if [[ "$KCTL_VERSION" == "auto" ]]; then
+      local env_auto
+      env_auto="$(resolve_auto_version || true)"
+      if [[ -n "$env_auto" ]]; then
+        printf '%s\n' "$env_auto"
+        return 0
+      fi
+      kctl_debug "KCTL_VERSION=auto could not resolve; continuing"
+    else
+      printf '%s\n' "$KCTL_VERSION"
+      return 0
+    fi
   fi
   # 2. .kubectl-version (traverse up)
   local filever
   filever="$(find_kubectl_version_file 2>/dev/null || true)"
   if [[ -n "$filever" ]]; then
-    echo "$filever"
+    printf '%s\n' "$filever"
     return 0
   fi
   # 3. Global version file
   if [[ -f "$KCTL_GLOBAL_VERSION_FILE" ]]; then
-    local globalver
-    read -r globalver < "$KCTL_GLOBAL_VERSION_FILE"
+    local globalver=""
+    IFS= read -r globalver < "$KCTL_GLOBAL_VERSION_FILE" || true
     if [[ "$globalver" == "auto" ]]; then
-      kctl_debug "global version is auto; resolving via context"
-      local context version
-      context="$(get_current_context)" || { kctl_debug "auto mode: no context found, falling back to latest"; echo "latest"; return 0; }
-      version="$(get_cached_version_for_context "$context" || true)"
-      if [[ -n "$version" ]]; then
-        echo "$version"
+      local auto_ver
+      auto_ver="$(resolve_auto_version || true)"
+      if [[ -n "$auto_ver" ]]; then
+        printf '%s\n' "$auto_ver"
         return 0
       fi
-      # Not cached: query, update cache
-      version="$(query_server_version)"
-      if [[ -n "$version" ]]; then
-        update_cluster_map_cache "$context" "$version"
-        echo "$version"
-        return 0
-      fi
-      kctl_debug "auto mode: could not query server version, falling back to latest"
-    else
+      kctl_debug "auto mode: could not resolve server version, falling back to latest"
+    elif [[ -n "$globalver" ]]; then
       kctl_debug "global version: $globalver"
-      echo "$globalver"
+      printf '%s\n' "$globalver"
       return 0
     fi
   fi
   # 4. Fallback: latest
   kctl_debug "using fallback version: latest"
-  echo "latest"
+  printf '%s\n' "latest"
 }
 
 # --- Main ---
@@ -65,13 +117,22 @@ main() {
   local version resolved_bin
   version="$(resolve_version)"
 
-  # Validate resolved version before constructing path
+  # Validate resolved version before constructing a path.
   if ! is_valid_version "$version"; then
     kctl_error "resolved version '$version' is invalid (source may be corrupted)"
     exit 1
   fi
 
-  resolved_bin="$KCTL_VERSIONS/$version/kubectl"
+  case "$version" in
+    latest|stable)
+      # Both keywords share the 'latest' symlink maintained by the installer.
+      resolved_bin="$KCTL_VERSIONS/latest/kubectl"
+      ;;
+    *)
+      resolved_bin="$KCTL_VERSIONS/$version/kubectl"
+      ;;
+  esac
+
   if [[ ! -x "$resolved_bin" ]]; then
     kctl_error "kubectl version '$version' not installed. Run: kctl-env install $version"
     exit 1

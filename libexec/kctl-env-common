@@ -10,6 +10,7 @@ KCTL_CACHE="${KCTL_CACHE:-$KCTL_ENV_ROOT/cache}"
 KCTL_GLOBAL_VERSION_FILE="${KCTL_GLOBAL_VERSION_FILE:-$KCTL_ENV_ROOT/version}"
 KCTL_CLUSTER_MAP="${KCTL_CLUSTER_MAP:-$KCTL_CACHE/cluster-map}"
 KCTL_CLUSTER_TTL="${KCTL_CLUSTER_TTL:-300}"
+KCTL_CLUSTER_TIMEOUT="${KCTL_CLUSTER_TIMEOUT:-3}"
 
 # --- Logging ---
 kctl_info()  { echo "kctl-env: $*"; }
@@ -23,6 +24,10 @@ kctl_debug() { [[ -n "${KCTL_ENV_DEBUG:-}" ]] && echo "kctl-env: [debug] $*" >&2
 if [[ ! "$KCTL_CLUSTER_TTL" =~ ^[0-9]+$ ]]; then
   kctl_warn "invalid KCTL_CLUSTER_TTL '$KCTL_CLUSTER_TTL'; using 300"
   KCTL_CLUSTER_TTL=300
+fi
+if [[ ! "$KCTL_CLUSTER_TIMEOUT" =~ ^[0-9]+$ ]]; then
+  kctl_warn "invalid KCTL_CLUSTER_TIMEOUT '$KCTL_CLUSTER_TIMEOUT'; using 3"
+  KCTL_CLUSTER_TIMEOUT=3
 fi
 
 # --- SHA256 (portable: Linux, macOS, OpenSSL) ---
@@ -191,31 +196,100 @@ find_resolver_kubectl() {
   return 1
 }
 
+# --- Map a server version to the upstream kubectl release ---
+# Managed and packaged clusters add their own suffix (v1.33.5-gke.1080000,
+# v1.33.4-eks-a1b2c3d, v1.33.2+k3s1), and dl.k8s.io has no kubectl under those
+# names. Keep only the upstream part, including alpha/beta/rc pre-releases.
+upstream_version() {
+  local v="${1%%+*}"
+  if [[ "$v" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  else
+    printf '%s\n' "$v"
+  fi
+}
+
+# --- Find a close installed version ---
+# Prints an installed stable version that kubectl's skew policy supports for
+# the wanted server version: the same minor first, then one minor newer, then
+# one minor older, taking the highest patch. Returns 1 if none is installed.
+# Pure bash on purpose: the shim can call this on every kubectl command.
+nearest_installed_version() {
+  local want="$1" re='^v([0-9]+)\.([0-9]+)\.([0-9]+)'
+  local stable_re="${re}\$"
+  [[ "$want" =~ $re ]] || return 1
+  local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
+  local dir name patch rank best="" best_rank=0 best_patch=-1
+  for dir in "$KCTL_VERSIONS"/v*; do
+    [[ -x "$dir/kubectl" ]] || continue
+    name="${dir##*/}"
+    [[ "$name" =~ $stable_re ]] || continue
+    (( 10#${BASH_REMATCH[1]} == major )) || continue
+    patch=$((10#${BASH_REMATCH[3]}))
+    case $((10#${BASH_REMATCH[2]} - minor)) in
+      0)  rank=3 ;;
+      1)  rank=2 ;;
+      -1) rank=1 ;;
+      *)  continue ;;
+    esac
+    if (( rank > best_rank || (rank == best_rank && patch > best_patch) )); then
+      best="$name"; best_rank=$rank; best_patch=$patch
+    fi
+  done
+  [[ -n "$best" ]] || return 1
+  printf '%s\n' "$best"
+}
+
+# --- Pick the version auto mode runs for a given cluster version ---
+# The exact version if installed, else a close installed one. If neither
+# exists, prints the cluster's version so the caller can say what to install.
+select_auto_version() {
+  local want="$1" near
+  if [[ ! -x "$KCTL_VERSIONS/$want/kubectl" ]] && near="$(nearest_installed_version "$want")"; then
+    if [[ "$want" == "${near%.*}".* ]]; then
+      kctl_debug "auto mode: cluster is $want, using installed $near"
+    else
+      kctl_warn "cluster is $want; using installed $near. For a closer match run: kctl-env install $want"
+    fi
+    printf '%s\n' "$near"
+    return 0
+  fi
+  printf '%s\n' "$want"
+}
+
 # --- Query server version ---
 query_server_version() {
   local resolver json server_json version=""
   resolver="$(find_resolver_kubectl)" || return 1
   kctl_debug "querying server version via $resolver"
 
-  # Modern kubectl: '--short' was removed, and JSON output is stable.
-  if json="$("$resolver" version -o json 2>/dev/null)"; then
-    server_json="$(printf '%s' "$json" | tr -d '\n' | grep -o '"serverVersion"[^}]*' | head -n1)"
-    if [[ -n "$server_json" ]]; then
-      version="$(printf '%s' "$server_json" |
-        grep -o '"gitVersion"[[:space:]]*:[[:space:]]*"[^"]*"' |
-        head -n1 |
-        sed -E 's/.*"([^"]*)"$/\1/')"
+  # Modern kubectl: '--short' was removed, and JSON output is stable. kubectl
+  # exits non-zero when the server does not answer, but still prints its own
+  # version, so look at the output and not only at the exit status.
+  local timeout_arg="--request-timeout=${KCTL_CLUSTER_TIMEOUT}s"
+  json="$("$resolver" version -o json "$timeout_arg" 2>/dev/null || true)"
+  if [[ "$json" == *'"clientVersion"'* ]]; then
+    server_json="$(printf '%s' "$json" | tr -d '\n' | grep -o '"serverVersion"[^}]*' | head -n1 || true)"
+    if [[ -z "$server_json" ]]; then
+      # JSON works but there is no server part: asking again would only wait
+      # for the same timeout a second time.
+      kctl_debug "cluster did not answer within ${KCTL_CLUSTER_TIMEOUT}s"
+      return 1
     fi
+    version="$(printf '%s' "$server_json" |
+      grep -o '"gitVersion"[[:space:]]*:[[:space:]]*"[^"]*"' |
+      head -n1 |
+      sed -E 's/.*"([^"]*)"$/\1/')"
   fi
 
   # Fallback for older kubectl or non-JSON output.
   if [[ -z "$version" ]]; then
-    version="$("$resolver" version 2>/dev/null | awk '/Server Version:/ {print $3; exit}')"
+    version="$("$resolver" version "$timeout_arg" 2>/dev/null | awk '/Server Version:/ {print $3; exit}')"
   fi
 
   version="$(printf '%s' "$version" | tr -d '\r\n')"
   if is_valid_version "$version"; then
-    printf '%s\n' "$version"
+    upstream_version "$version"
     return 0
   fi
   kctl_debug "could not determine a valid server version"

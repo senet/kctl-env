@@ -107,6 +107,7 @@ version     global version pin (e.g. auto, latest, v1.33.0)
 | `KCTL_VERSION` | — | Override kubectl version (highest priority) |
 | `KCTL_ARCH` | auto-detected | Force amd64/arm64 for install |
 | `KCTL_CLUSTER_TTL` | `300` | Auto-mode cache TTL (seconds) |
+| `KCTL_CLUSTER_TIMEOUT` | `3` | Auto-mode wait for the cluster's version (seconds) |
 | `KCTL_ENV_DEBUG` | — | Set to `1` for debug logging to stderr |
 | `GITHUB_TOKEN` | — | Avoids API rate limits in `list-remote` |
 | `KCTL_LIST_REMOTE_MAX_PAGES` | `5` | Pagination cap for `list-remote` |

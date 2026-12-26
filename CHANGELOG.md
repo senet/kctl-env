@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file. This projec
   working tree instead of fetching a GitHub archive
 - `KUBECONFIG` support in auto mode (colon-separated list, first
   `current-context` wins)
+- `KCTL_CLUSTER_TIMEOUT` (default 3 seconds) limits how long auto mode waits for
+  a cluster to report its version
 
 ### Changed
 - System-package entrypoints resolve symlinks and keep the code root
@@ -24,6 +26,11 @@ All notable changes to this project will be documented in this file. This projec
 - SHA-256 verification uses `sha256sum`, `shasum`, or `openssl` (macOS support)
 
 ### Fixed
+- Auto mode works on GKE, EKS, k3s and other clusters whose version has a vendor
+  suffix, by mapping it to the upstream kubectl release
+- Auto mode uses a close installed version (same minor, or one minor newer or
+  older) instead of failing when the exact one is not installed
+- Auto mode no longer hangs when the cluster does not answer
 - System installs (`make install PREFIX=...`, Debian, RPM) no longer fail to
   source `libexec/kctl-env-common` when invoked through `/usr/bin` symlinks
 - `kctl-env use stable` now produces a working pin

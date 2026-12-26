@@ -97,6 +97,68 @@ assert_contains "FAKE-KUBECTL" "$out" "auto mode queries and runs on a cache mis
 assert_contains "ctx1 v1.33.0" "$(cat "$root/cache/cluster-map" 2>/dev/null || true)" "auto mode caches the resolved version"
 
 # ---------------------------------------------------------------------------
+# Auto mode: managed clusters, close versions, unresponsive clusters
+# ---------------------------------------------------------------------------
+# write_server_kubectl <dir> <server-version>: a kubectl that names itself.
+write_server_kubectl() {
+  mkdir -p "$1"
+  cat > "$1/kubectl" <<FAKE
+#!/usr/bin/env bash
+if [[ "\$*" == *"-o json"* ]]; then
+  echo '{"clientVersion":{"gitVersion":"v1.33.0"},"serverVersion":{"gitVersion":"$2"}}'
+  exit 0
+fi
+echo "RAN ${1##*/}"
+FAKE
+  chmod +x "$1/kubectl"
+}
+# auto_case <server-version> <expected> <description> <installed>...
+auto_case() {
+  local server="$1" expected="$2" desc="$3" d r h o v; shift 3
+  d="$(mktemp -d "$tmp_root/auto.XXXXXX")"; r="$(new_root "$d")"; h="$d/home"
+  rm -rf "${r:?}/versions/v1.33.0"
+  for v in "$@"; do write_server_kubectl "$r/versions/$v" "$server"; done
+  printf 'auto\n' > "$r/version"
+  o="$(shim "$r" "$h" get pods 2>&1)" || true
+  assert_contains "$expected" "$o" "$desc"
+}
+auto_case v1.33.5-gke.1080000 "RAN v1.33.5" "auto mode maps a GKE version" v1.33.5
+auto_case v1.33.4-eks-a1b2c3d "RAN v1.33.4" "auto mode maps an EKS version" v1.33.4
+auto_case v1.33.2+k3s1        "RAN v1.33.2" "auto mode maps a k3s version" v1.33.2
+auto_case v1.34.0-rc.1+k3s1   "RAN v1.34.0-rc.1" "auto mode keeps an upstream pre-release" v1.34.0-rc.1
+auto_case v1.33.5 "RAN v1.33.5"  "auto mode prefers the exact version" v1.33.5 v1.33.9 v1.34.1
+auto_case v1.33.5 "RAN v1.33.10" "auto mode takes the highest patch of the same minor" v1.33.9 v1.33.10 v1.34.1
+auto_case v1.33.5 "RAN v1.34.1"  "auto mode prefers one minor newer over one older" v1.32.9 v1.34.1
+auto_case v1.33.5 "RAN v1.32.9"  "auto mode accepts one minor older" v1.32.9
+auto_case v1.33.5 "using installed v1.32.9" "auto mode warns when it uses another minor" v1.32.9
+auto_case v1.33.5-gke.1080000 "Run: kctl-env install v1.33.5" "auto mode suggests an installable version" v1.30.0 v1.36.0
+
+# An unresponsive cluster is asked once, with a timeout, then latest is used.
+t="$tmp_root/auto-down"; root="$(new_root "$t")"; home="$t/home"
+cat > "$root/versions/v1.33.0/kubectl" <<FAKE
+#!/usr/bin/env bash
+if [[ "\$1" == version ]]; then
+  echo "\$*" >> "$t/calls"
+  echo '{"clientVersion":{"gitVersion":"v1.33.0"}}'
+  exit 1
+fi
+echo "RAN \$*"
+FAKE
+ln -s "$root/versions/v1.33.0" "$root/versions/latest"
+printf 'auto\n' > "$root/version"
+out="$(KCTL_CLUSTER_TIMEOUT=7 shim "$root" "$home" get pods 2>&1)" || true
+assert_contains "RAN get pods" "$out" "auto mode falls back to latest when the cluster is down"
+assert_eq "version -o json --request-timeout=7s" "$(cat "$t/calls")" "auto mode asks a down cluster once, with the timeout"
+out="$(KCTL_CLUSTER_TIMEOUT='x' shim "$root" "$home" get pods 2>&1)" || true
+assert_contains "invalid KCTL_CLUSTER_TIMEOUT" "$out" "an invalid timeout is reported"
+
+# 'kctl-env list' marks the version the shim would run.
+t="$tmp_root/auto-list"; root="$(new_root "$t")"; home="$t/home"
+printf 'auto\n' > "$root/version"
+printf 'ctx1 v1.33.7 %s\n' "$(date +%s)" > "$root/cache/cluster-map"
+assert_contains "* v1.33.0" "$(kctl "$root" "$home" list 2>&1)" "list marks the close version auto mode uses"
+
+# ---------------------------------------------------------------------------
 # Version files: CRLF and parent traversal
 # ---------------------------------------------------------------------------
 t="$tmp_root/version-files"; root="$(new_root "$t")"; home="$t/home"

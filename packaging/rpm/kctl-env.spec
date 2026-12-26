@@ -1,5 +1,5 @@
 Name:           kctl-env
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Pure Bash kubectl version manager with fast shims and tfenv-style UX
 License:        MIT
@@ -36,5 +36,7 @@ ln -sf /usr/lib/kctl-env/bin/kubectl %{buildroot}/usr/bin/kubectl
 /usr/bin/kubectl
 
 %changelog
+* Sat Dec 26 2026 kctl-env Maintainers <kctl-env@example.com> - 0.3.0-1
+- Release 0.3.0
 * Wed Jan 07 2026 kctl-env Maintainers <kctl-env@example.com> - 0.1.0-1
 - Initial release

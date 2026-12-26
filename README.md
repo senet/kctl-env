@@ -20,16 +20,16 @@ Pure Bash, zero-deps kubectl version manager with fast shims and tfenv-style UX.
 
 ### Quick install (recommended)
 
-Install from the `main` branch (recommended until the next tagged release that includes `install.sh`):
+Install the latest release. The installer verifies its SHA256 checksum:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/senet/kctl-env/v0.3.0/install.sh | bash -s -- v0.3.0
+```
+
+Or install the `main` branch, which has unreleased changes and no checksum to verify:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/senet/kctl-env/main/install.sh | bash -s -- main
-```
-
-Pin a specific version (recommended for reproducibility and supply-chain security after the next release):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/senet/kctl-env/vX.Y.Z/install.sh | bash -s -- vX.Y.Z
 ```
 
 If you're testing from a feature branch, replace `main` in the URL (URL-encoding the branch name if it contains `/`) and pass the branch name as the ref:

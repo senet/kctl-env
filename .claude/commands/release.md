@@ -60,11 +60,10 @@ After the PR merges to main:
 git checkout main && git pull
 git tag -a vX.Y.Z -m "release: vX.Y.Z"
 git push origin vX.Y.Z
-make dist
-sha256sum dist/kctl-env-X.Y.Z.tar.gz > dist/kctl-env-X.Y.Z.tar.gz.sha256
+# install.sh looks for exactly this file name, so don't rename it.
+curl -fsSL https://github.com/senet/kctl-env/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum > vX.Y.Z.tar.gz.sha256
 gh release create vX.Y.Z \
-  dist/kctl-env-X.Y.Z.tar.gz \
-  dist/kctl-env-X.Y.Z.tar.gz.sha256 \
+  vX.Y.Z.tar.gz.sha256 \
   --title "kctl-env vX.Y.Z" \
   --notes "..."
 ```
@@ -78,4 +77,5 @@ gh release create vX.Y.Z \
 - [ ] packaging/rpm/kctl-env.spec updated
 - [ ] Release branch PR opened
 - [ ] Tag pushed after merge
-- [ ] GitHub release created with tarball + sha256
+- [ ] GitHub release created with `vX.Y.Z.tar.gz.sha256`
+- [ ] README pinned install tested against the published release

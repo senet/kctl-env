@@ -33,7 +33,7 @@ Run `make release V=<new-version>` — it handles the packaging files. The VERSI
 | Field | Value |
 |-------|-------|
 | Language | Pure Bash (no compiled code) |
-| Current version | 0.2.0 |
+| Current version | 0.3.0 |
 | License | MIT |
 | Remote | git@github.com:senet/kctl-env.git |
 | Branching model | `feat/*`, `fix/*`, `chore/*`, `release/vX.Y.Z` → PR to `main` |
@@ -194,10 +194,10 @@ git commit -m "release: vX.Y.Z"
 git tag -a vX.Y.Z -m "release: vX.Y.Z"
 git push origin vX.Y.Z
 
-# 7. GitHub Release: upload dist tarball + SHA256 checksum
-make dist
-sha256sum dist/kctl-env-X.Y.Z.tar.gz > dist/kctl-env-X.Y.Z.tar.gz.sha256
-gh release create vX.Y.Z dist/kctl-env-X.Y.Z.tar.gz dist/kctl-env-X.Y.Z.tar.gz.sha256
+# 7. GitHub Release: attach the checksum of GitHub's own tag archive.
+#    install.sh looks for exactly this file name, so don't rename it.
+curl -fsSL https://github.com/senet/kctl-env/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum > vX.Y.Z.tar.gz.sha256
+gh release create vX.Y.Z --title "vX.Y.Z" --notes "Release vX.Y.Z" vX.Y.Z.tar.gz.sha256
 ```
 
 ---

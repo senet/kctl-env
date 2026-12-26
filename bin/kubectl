@@ -51,14 +51,14 @@ resolve_auto_version() {
   }
   version="$(get_cached_version_for_context "$context" || true)"
   if [[ -n "$version" ]]; then
-    printf '%s\n' "$version"
+    select_auto_version "$version"
     return 0
   fi
   # Cache miss: query the cluster and populate the cache.
   version="$(query_server_version || true)"
   if [[ -n "$version" ]]; then
     update_cluster_map_cache "$context" "$version" || true
-    printf '%s\n' "$version"
+    select_auto_version "$version"
     return 0
   fi
   kctl_debug "auto mode: could not query server version"

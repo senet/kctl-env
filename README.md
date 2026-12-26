@@ -111,6 +111,8 @@ On WSL the installer will prompt to add `~/.kctl-env/bin` to your `PATH` by upda
    kubectl version --client
    ```
 
+   Auto mode maps GKE, EKS, k3s and similar versions to the upstream release (`v1.33.5-gke.1080000` uses `v1.33.5`). If that exact version isn't installed, it uses the closest installed one that kubectl supports for the cluster: the same minor, or one minor newer or older.
+
 - List available remote versions:
 
    ```sh
@@ -151,6 +153,7 @@ source "${KCTL_ENV_ROOT:-$HOME/.kctl-env}/etc/kctl-env-completion.zsh"
 - Pure Bash, zero dependencies beyond standard POSIX tools: curl, grep, sed, awk. SHA-256 verification uses whichever of `sha256sum`, `shasum`, or `openssl` is available (so macOS works out of the box).
 - Apple Silicon: set `KCTL_ARCH=amd64` when installing older versions lacking arm64 builds to use Rosetta emulation.
 - Auto mode cache TTL can be tuned with `KCTL_CLUSTER_TTL` (default: 300 seconds).
+- Auto mode waits up to `KCTL_CLUSTER_TIMEOUT` seconds (default: 3) for the cluster's version, then falls back to `latest`.
 - Auto mode honors `KUBECONFIG` (colon-separated list; the first file with a `current-context` wins).
 
 ## Architecture
@@ -169,6 +172,7 @@ For a deep dive into internals — version resolution chain, data flows, securit
 | `KCTL_VERSION` | *(unset)* | Override kubectl version for the current process (highest priority) |
 | `KCTL_ARCH` | *(auto-detected)* | Override architecture (`amd64`/`arm64`) for installs |
 | `KCTL_CLUSTER_TTL` | `300` | Seconds before auto-mode re-queries the cluster server version |
+| `KCTL_CLUSTER_TIMEOUT` | `3` | Seconds auto mode waits for the cluster to report its version |
 | `KCTL_ENV_DEBUG` | *(unset)* | Set to `1` to enable debug logging to stderr |
 | `GITHUB_TOKEN` | *(unset)* | GitHub API token for `list-remote` (avoids rate limits) |
 
@@ -199,6 +203,7 @@ Auto mode needs a valid kubeconfig with a current context set and at least one i
 1. `kubectl config current-context` returns a valid context
 2. At least one version is installed: `kctl-env list`
 3. Cache may be expired — run `kubectl version` once to repopulate
+4. The cluster answers within `KCTL_CLUSTER_TIMEOUT` seconds (default: 3); raise it for slow links
 
 Enable debug logging for detailed resolution info:
 

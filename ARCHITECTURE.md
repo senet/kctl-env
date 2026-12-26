@@ -75,8 +75,9 @@ When the global version is set to `auto`:
 1. Read current kube context from `KUBECONFIG` (colon-separated; first file with `current-context` wins) or `~/.kube/config`
 2. Check `cache/cluster-map` for a cached version (if within TTL)
 3. If cache miss: use an installed kubectl to query the cluster's server version
-4. Cache the result with a timestamp
-5. Return the matched version
+   (waits up to `KCTL_CLUSTER_TIMEOUT` seconds, default 3, then falls back to `latest`)
+4. Map it to the upstream release (`v1.33.5-gke.1080000` → `v1.33.5`) and cache it with a timestamp
+5. Return that version if it is installed, else the closest installed one within one minor
 
 The cache file (`cache/cluster-map`) stores one line per context:
 
